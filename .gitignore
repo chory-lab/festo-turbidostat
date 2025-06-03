@@ -5,4 +5,6 @@ __pycache__
 sim_data
 od_sim_plots
 *.db
-
+venv
+venv/*
+.venv
