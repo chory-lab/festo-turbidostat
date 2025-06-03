@@ -4,3 +4,5 @@ __pycache__
 *.csv
 sim_data
 od_sim_plots
+*.db
+
