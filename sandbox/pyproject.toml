@@ -1,0 +1,45 @@
+[project]
+name = "sandbox"
+version = "0.1.1"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Stefan Golas", email = "stefanmgolas@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "application-services",
+    "pylabrobot",
+]
+
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+application-services = { path = "../application-services", editable = true }
+
+[dependency-groups]
+dev = [
+    "ruff>=0.14.4",
+]
+
+[tool.ruff]
+line-length = 100
+fix = true
+exclude = [
+    "*.md",
+        
+]
+extend-exclude = ["*.md"]
+include = ["*.py"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["E402"]
+"**/{tests,docs,tools}/*" = ["E402"]
+
+[tool.ruff.format]
+skip-magic-trailing-comma = false
+docstring-code-format = false
+docstring-code-line-length = "dynamic"
