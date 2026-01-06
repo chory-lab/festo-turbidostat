@@ -52,9 +52,9 @@ async def read_plate_with_byonoy(lh: LiquidHandler, byonoy: ByonoyResource, plat
 
     
 
-async def simple_transfer_demo(plate_movement_test=False, liquid_handling_test=True, byonoy_test=False, lid_test=False):
+async def simple_transfer_demo(plate_movement_test=True, liquid_handling_test=True, byonoy_test=True, lid_test=False):
 
-    lh = LiquidHandler(backend=FestoLiquidHandler(simulating=False), deck=FestoDeck())
+    lh = LiquidHandler(backend=FestoLiquidHandler(simulating=True), deck=FestoDeck())
     await lh.setup()
     await lh.backend.home()
 

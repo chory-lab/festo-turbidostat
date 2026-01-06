@@ -19,6 +19,7 @@ build-backend = "hatchling.build"
 
 [tool.uv.sources]
 application-services = { path = "../application-services", editable = true }
+pylabrobot = { git  = "https://gitlab.com/festo-research/lab-automation-toolbox/oslh/pylabrobot-fork.git", branch = "dev"}
 
 [dependency-groups]
 dev = [
