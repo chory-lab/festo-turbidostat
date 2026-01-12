@@ -12,13 +12,13 @@ from pylabrobot.resources.festo.festo_deck import FestoDeck
 from pylabrobot.resources.festo.festo_tips import Festo1000uLTipRack
 from pylabrobot.resources.byonoy import ByonoyResource
 from pylabrobot.resources.plate import Plate
+from pylabrobot.resources import Brand_96_wellplate_2200ul_Vb as DeepWellPlate
 
 
 async def interactive_jog_demo():
     """Launch interactive jog mode for manual robot control."""
     lh = LiquidHandler(backend=FestoLiquidHandler(simulating=False), deck=FestoDeck())
     await lh.setup()
-    await lh.backend.home()
     lh.backend.jog()
 
 
@@ -59,9 +59,10 @@ async def simple_transfer_demo(plate_movement_test=True, liquid_handling_test=Tr
     await lh.backend.home()
 
     plates = [Cor_96_wellplate_360ul_Fb(f"test_plate_{i}", with_lid=False) for i in range(5)]
-    tip_rack = Festo1000uLTipRack("tip_rack_1")
+    tip_racks = [Festo1000uLTipRack(f"tip_rack_{i}") for i in range(2)]
 
-    lh.deck.assign_child_resource(tip_rack, location=lh.deck.tip_holder_positions[0])
+    for tip_rack in tip_racks:
+        lh.deck.assign_child_resource(tip_rack, location=lh.deck.tip_holder_positions[tip_racks.index(tip_rack)])
 
     for i in range(5):
         lh.deck.assign_child_resource(plates[i], location=lh.deck.plate_holder_positions[i])
@@ -82,7 +83,7 @@ async def simple_transfer_demo(plate_movement_test=True, liquid_handling_test=Tr
             await lh.drop_resource(lh.deck.plate_holder_positions[i])
     
     if liquid_handling_test:
-        tips = tip_rack[0:8]
+        tips = tip_racks[0][0:8]
         await lh.pick_up_tips(tips)
         print("\n")
         for i in range(1):
@@ -129,7 +130,7 @@ async def simple_transfer_demo(plate_movement_test=True, liquid_handling_test=Tr
 '''
 
 if __name__ == "__main__":
-    asyncio.run(simple_transfer_demo())
+    asyncio.run(interactive_jog_demo())
 
 
 '''
