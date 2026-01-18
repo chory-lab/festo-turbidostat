@@ -200,24 +200,21 @@ async def dilute_plate(lh: LiquidHandler, plate: Plate|None, media_plate:Plate,
     if plate is None:
         return
 
-    for column in range(12):
+    for column in range(6,12):
         column_volumes = dilution_volumes[column*8:(column+1)*8]
         tips = tip_rack[column*8:(column+1)*8]
 
         print("Picking up tips")
         await lh.pick_up_tips(tips)
-        return
-        await lh.drop_tips(tips)
-
         print("\n")
         
         print("Aspirating media")
-        await lh.aspirate(media_plate[column*8:(column+1)*8], vols=column_volumes)
+        await lh.aspirate(media_plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[1]*8)
         print("\n")
         
         # Dispense into target plate
         print("Dispensing media")
-        await lh.dispense(plate[column*8:(column+1)*8], vols=column_volumes)
+        await lh.dispense(plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[2]*8)
         print("\n")
 
         # Mixing step could be added here
@@ -228,16 +225,14 @@ async def dilute_plate(lh: LiquidHandler, plate: Plate|None, media_plate:Plate,
 
         # Aspirate equal volume from target plate to maintain volume
         print("Aspirating waste")
-        await lh.aspirate(plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[4.5]*8)
+        await lh.aspirate(plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[10.5]*8)
         print("\n")
         print("Dispensing waste")
-        await lh.dispense([lh.deck.get_resource("waste_washer")]*8, vols=column_volumes, spread = 'tight')
+        await lh.dispense([lh.deck.get_resource("waste_washer")]*8, vols=column_volumes, spread = 'tight', liquid_height=[10.5]*8)
         print("\n")
 
         await wash_tips(lh, bleach_washer, water_washers)
-
         await lh.drop_tips(tip_rack[column*8:(column+1)*8])
-        return
 
 
 #waste_positions = [Coordinate(x=60, y=36 - 9*i, z=87) for i in range(8)]
@@ -246,7 +241,7 @@ async def dilute_plate(lh: LiquidHandler, plate: Plate|None, media_plate:Plate,
 
 async def wash_tips(lh: LiquidHandler, bleach_washer, water_washers: List[CustomWasher] = None):
     print("Washing tips...")
-    await lh.backend.mix([bleach_washer]*8, volume = 500, cycles=2, spread = 'tight', offset=Coordinate(0,31,0))
+    await lh.backend.mix([bleach_washer]*8, volume = 500, cycles=1, spread = 'tight', offset=Coordinate(0,31,0))
     print("\n")
     for water_washer in water_washers:
         await lh.backend.mix([water_washer]*8, volume = 750, cycles=1, spread = 'tight', offset=Coordinate(0,31,0))
@@ -298,7 +293,7 @@ async def turbidostat():
 
 async def test_dilute_plate():
     # Call the generic setup
-    lh, res = await setup_deck(simulating=False)
+    lh, res = await setup_deck(simulating=True)
 
     # Pick specific resources to test (e.g., the first set)
     # Note: Using index 0 means using the plate at deck pos 4 and media at pos 3
