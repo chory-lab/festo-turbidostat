@@ -9,6 +9,7 @@ from typing import List
 import json
 import datetime
 import os
+import sys
 
 from pylabrobot.liquid_handling import LiquidHandler
 from pylabrobot.resources import Cor_96_wellplate_360ul_Fb
@@ -49,24 +50,44 @@ def CustomWasher(name: str) -> Trough:
 async def prepare_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: Plate):
     byonoy_lid = byonoy.get_resource("byonoy_lid")
 
-    byonoy_lid_pickup_height = 27  # mm above the lid base
+    byonoy_lid_pickup_height = 24.5  # mm above the lid base
     byonoy_lid = byonoy.get_resource("byonoy_lid")
-    byonoy_lid_position = Coordinate(x=538, y=-45, z=0)
+    byonoy_lid_position = Coordinate(x=556, y=-47, z=0)
 
+    print("\n Picking up Byonoy lid from reader...")
     await lh.pick_up_resource(byonoy_lid, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
+    print("\n Dropping Byonoy lid to park...")
     await lh.drop_resource(byonoy_lid_position, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
-    await lh.pick_up_resource(plate)
-    await lh.drop_resource(plate, offset=Coordinate(18, 5.5, 33))
+    print("\n Picking up plate to read...")
+    await lh.pick_up_resource(plate, offset = Coordinate(0,0,-6))
+    print("\n Dropping plate to Byonoy reader...")
+    await lh.drop_resource(byonoy, offset=Coordinate(-4, 4.5, 31))
+    print("\n Picking up Byonoy lid from park...")
     await lh.pick_up_resource(byonoy_lid, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
+    print("\n Dropping Byonoy lid to reader...")
     await lh.drop_resource(byonoy, offset=Coordinate(0, 0, byonoy._size_z+byonoy_lid_pickup_height))
+
 
 async def cleanup_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: Plate):
     byonoy_lid = byonoy.get_resource("byonoy_lid")
-    byonoy_lid_position = Coordinate(x=538, y=-45, z=0)
+    byonoy_lid_position = Coordinate(x=556, y=-47, z=0)
+    byonoy_lid_pickup_height = 24.5  # mm above the lid base
 
-    await lh.pick_up_resource(byonoy_lid, offset=Coordinate(0, 0, 27))
-    await lh.drop_resource(byonoy_lid_position, offset=Coordinate(0, 0, 27))
+
+    print("\n Taking lid off Byonoy reader...")
+    byonoy_lid.unassign()
+    byonoy.assign_child_resource(byonoy_lid, location=Coordinate(0, 0, byonoy._size_z))
+    await lh.pick_up_resource(byonoy_lid, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
+
+    print("\n Dropping lid off at park position...")
+    await lh.drop_resource(byonoy_lid_position, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
+
+    print("\n Picking up plate to return...")
+    plate.unassign()
+    byonoy.assign_child_resource(plate, location=Coordinate(-4, 5, byonoy._size_z-3))
     await lh.pick_up_resource(plate)
+
+    print("\n Dropping plate back to holder...")
     await lh.drop_resource(lh.deck.plate_holder_positions[0])
 
 async def read_plate_with_byonoy(simulating=False):
@@ -141,9 +162,9 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
     await lh.setup()
 
     # 1. Instantiate Resources
-    plates = [Cor_96_wellplate_360ul_Fb(f"test_plate_{i}", with_lid=False) for i in range(3)]
-    media_plates = [DeepWellPlate(f"media_plate_{i}", with_lid=False) for i in range(3)]
-    tip_racks = [Festo1000uLTipRack(f"tip_rack_{i}") for i in range(3)]
+    plates = [Cor_96_wellplate_360ul_Fb(f"culture_plate_{i}", with_lid=True) for i in range(3)]
+    media_plates = [DeepWellPlate(f"media_plate_{i}", with_lid=True) for i in range(6)]
+    tip_racks = [Festo1000uLTipRack(f"tip_rack_{i}") for i in range(2)]
     
     lid_park = Cor_96_wellplate_360ul_Fb("lid_park", with_lid=False)
 
@@ -157,17 +178,21 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
     for i, tip_rack in enumerate(tip_racks):
         lh.deck.assign_child_resource(tip_rack, location=lh.deck.tip_holder_positions[i])
 
-    # 3. Assign Plates (Target Plates at 4, 5, 6)
-    lh.deck.assign_child_resource(plates[0], location=lh.deck.plate_holder_positions[4])
-    lh.deck.assign_child_resource(plates[1], location=lh.deck.plate_holder_positions[5])
-    lh.deck.assign_child_resource(plates[2], location=lh.deck.plate_holder_positions[6])
+    # 3. Assign Plates
+    plate_holders = [lh.deck.plate_holder_positions[0], lh.deck.plate_holder_positions[4]]
+    lh.deck.assign_child_resource(plates[0], location=plate_holders[0])
+    lh.deck.assign_child_resource(plates[1], location=plate_holders[1])
 
-    lh.deck.assign_child_resource(lid_park, location=lh.deck.plate_holder_positions[10])
-
-    # 4. Assign Media Plates (Media Plates at 3, 7, 11)
-    lh.deck.assign_child_resource(media_plates[0], location=lh.deck.plate_holder_positions[3])
-    lh.deck.assign_child_resource(media_plates[1], location=lh.deck.plate_holder_positions[7])
-    lh.deck.assign_child_resource(media_plates[2], location=lh.deck.plate_holder_positions[11])
+    # 4. Assign Media Plates (Media Plates at 1, 5, 2, 6, 3, 7)
+    media_plate_holders = [lh.deck.plate_holder_positions[1],
+                           lh.deck.plate_holder_positions[5],
+                           lh.deck.plate_holder_positions[2],
+                           lh.deck.plate_holder_positions[6],
+                           lh.deck.plate_holder_positions[3],
+                           lh.deck.plate_holder_positions[7]]
+    
+    for i, media_plate in enumerate(media_plates):
+        lh.deck.assign_child_resource(media_plate, location=media_plate_holders[i])
     
     # 5. Assign Washers (Custom Coordinates)
     lh.deck.assign_child_resource(waste_washer, location=Coordinate(x=45, y=0, z=80))
@@ -178,7 +203,7 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
         lh.deck.assign_child_resource(water_washer, location=Coordinate(x=45 - 40*(i%2), y=122 + (i//2)*108, z=80))
 
     # 6. Assign Reader
-    lh.deck.assign_child_resource(byonoy, location=Coordinate(x=381, y=-45, z=13))
+    lh.deck.assign_child_resource(byonoy, location=Coordinate(x=400, y=-47, z=5.5))
 
     # 7. Package resources for easy access
     resources = {
@@ -186,6 +211,7 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
         "media_plates": media_plates,
         "tip_racks": tip_racks,
         "lid_park": lid_park,
+        "plate_holders": plate_holders,
         "waste_washer": waste_washer,
         "bleach_washer": bleach_washer,
         "water_washers": water_washers,
@@ -194,20 +220,41 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
 
     return lh, resources
 
-async def dilute_plate(lh: LiquidHandler, plate: Plate|None, media_plate:Plate, 
-                       tip_rack: Festo1000uLTipRack, dilution_volumes: List[float],
-                       bleach_washer, water_washers: List[CustomWasher] = None):
-    if plate is None:
+async def dilute_plate(lh: LiquidHandler, plates: List[Plate]|None, media_plates: List[Plate], 
+                       tip_racks: List[Festo1000uLTipRack], plate_idx: int, cycle_idx: int, plate_holders,
+                       dilution_volumes: List[float], bleach_washer, water_washers: List[CustomWasher] = None):
+    
+    if all(v == 0.0 for v in dilution_volumes):
+        print(f"No dilution needed for plate index {plate_idx} in cycle {cycle_idx}. Skipping.")
         return
+    
+    plate = plates[plate_idx]
+    media_plate = media_plates[plate_idx]
+    tip_rack = tip_racks[plate_idx]
+    lid_park = plate_holders[(plate_idx+1)%2]  # Alternate lid park positions
+    
+    '''
+    print("\n Picking up culture plate lid...")
+    print(plate.lid.location)
+    await lh.pick_up_resource(plate.lid)
+    print("\n Dropping culture plate lid to park...")
+    await lh.drop_resource(lid_park)
 
+    print("\n Picking up media plate lid...")
+    print(media_plate.location)
+    print(media_plate.lid.location)
+    await lh.pick_up_resource(media_plate.lid)
+    print("\n Dropping media plate lid to park...")
+    await lh.drop_resource(lid_park + Coordinate(0, 0, 8))
+    '''
     for column in range(6,12):
         column_volumes = dilution_volumes[column*8:(column+1)*8]
         tips = tip_rack[column*8:(column+1)*8]
-
-        print("Picking up tips")
-        await lh.pick_up_tips(tips)
         print("\n")
+        print(f"Picking up tips from {tip_rack.name}, column {column}...")
+        await lh.pick_up_tips(tips)
         
+        '''
         print("Aspirating media")
         await lh.aspirate(media_plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[1]*8)
         print("\n")
@@ -217,27 +264,33 @@ async def dilute_plate(lh: LiquidHandler, plate: Plate|None, media_plate:Plate,
         await lh.dispense(plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[2]*8)
         print("\n")
 
-        # Mixing step could be added here
-        mixing_volume = 100
-        #for _ in range(3):
-        #    await lh.aspirate(plate[column*8:(column+1)*8], vols=[mixing_volume]*8, liquid_height=[3]*8)
-        #    await lh.dispense(plate[column*8:(column+1)*8], vols=[mixing_volume]*8, liquid_height=[3]*8)
 
         # Aspirate equal volume from target plate to maintain volume
         print("Aspirating waste")
-        await lh.aspirate(plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[10.5]*8)
+        await lh.aspirate(plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[3.7]*8)
         print("\n")
         print("Dispensing waste")
         await lh.dispense([lh.deck.get_resource("waste_washer")]*8, vols=column_volumes, spread = 'tight', liquid_height=[10.5]*8)
         print("\n")
 
         await wash_tips(lh, bleach_washer, water_washers)
+        '''
+        print("Dropping tips")
         await lh.drop_tips(tip_rack[column*8:(column+1)*8])
+    
+    '''
+    print("\n Replacing media plate lid...")
+    await lh.pick_up_resource(lh.deck.get_resource(f"media_plate_{plate_idx}_lid"))
+    await lh.drop_resource(media_plate)
+
+    print("\n Replacing culture plate lid...")
+    await lh.pick_up_resource(lh.deck.get_resource(f"culture_plate_{plate_idx}_lid"))
+    await lh.drop_resource(plate)
+    '''
 
 
-#waste_positions = [Coordinate(x=60, y=36 - 9*i, z=87) for i in range(8)]
-#bleach_positions = [Coordinate(x=20, y=36 - 9*i, z=87) for i in range(8)]
-#waters = [[Coordinate(x=60 - 40*(j%2), y=(36 - 9*i) + (j//2)*132, z=87) for i in range(8)] for j in range(6)]
+
+
 
 async def wash_tips(lh: LiquidHandler, bleach_washer, water_washers: List[CustomWasher] = None):
     print("Washing tips...")
@@ -248,7 +301,7 @@ async def wash_tips(lh: LiquidHandler, bleach_washer, water_washers: List[Custom
 
 async def turbidostat():
     # Call the generic setup
-    lh, res = await setup_deck(simulating=False)
+    lh, res = await setup_deck(simulating=True)
     
     # Unpack resources needed for this workflow
     plates = res["plates"]
@@ -257,6 +310,7 @@ async def turbidostat():
     byonoy = res["byonoy"]
     bleach_washer = res["bleach_washer"]
     water_washers = res["water_washers"]
+    plate_holders = res["plate_holders"]
     
     # Initialize controllers (assuming global plate_turbidostat_controllers exists)
     last_plate = None
@@ -265,17 +319,19 @@ async def turbidostat():
     print("Starting Turbidostat Loop...")
 
     while True:
+        cycle_idx = 0
         for plate_idx, plate_turbidostat_controller in zip(range(len(plates)), plate_turbidostat_controllers):
             
             plate = plates[plate_idx]
-            last_plate = plates[plate_idx - 1] if plate_idx > 0 else None
-            
             await prepare_byonoy_read(lh, byonoy, plate)
 
             dilute_task = asyncio.create_task(dilute_plate(lh, 
                                                            last_plate, 
-                                                           media_plates[plate_idx-1], 
-                                                           tip_racks[plate_idx-1],
+                                                           media_plates, 
+                                                           tip_racks,
+                                                           plate_idx,
+                                                           cycle_idx,
+                                                           plate_holders,
                                                            dilution_volumes,
                                                            bleach_washer, 
                                                            water_washers,
@@ -286,30 +342,46 @@ async def turbidostat():
             # Assuming plate_turbidostat_controllers is defined globally as in your snippet
             dilution_volumes = [plate_turbidostat_controller[i].step(od_values[i]) for i in range(96)] 
 
+            # Save to database
+
             await asyncio.gather(dilute_task)
             await cleanup_byonoy_read(lh, byonoy, plate)
             
             last_plate = plate
+        cycle_idx += 1
 
 async def test_dilute_plate():
     # Call the generic setup
-    lh, res = await setup_deck(simulating=True)
+    lh, res = await setup_deck(simulating=False)
 
     # Pick specific resources to test (e.g., the first set)
     # Note: Using index 0 means using the plate at deck pos 4 and media at pos 3
     # as defined in the master setup.
-    plate = res["plates"][0]
-    media_plate = res["media_plates"][0]
-    tip_rack = res["tip_racks"][0]
+    plates = res["plates"]
+    media_plates = res["media_plates"]
+    tip_racks = res["tip_racks"]
     bleach_washer = res["bleach_washer"]
     water_washers = res["water_washers"]
+    plate_holders = res["plate_holders"]
 
     dilution_volumes = [50.0 for _ in range(96)]
 
-    print(f"Testing dilution on {plate.name} using {media_plate.name}...")
-    await dilute_plate(lh, plate, media_plate, tip_rack, dilution_volumes, bleach_washer, water_washers)
+    print(f"Testing dilution on {plates[0].name} using {media_plates[0].name}...")
+    await dilute_plate(lh, plates, media_plates, tip_racks, 1, 0, plate_holders, dilution_volumes, bleach_washer, water_washers)
 
+async def test_read_plate_with_byonoy(simulating=False):
+    # Call the generic setup
+    lh, res = await setup_deck(simulating=simulating)
+
+    plates = res["plates"]
+    byonoy = res["byonoy"]
+
+    print(f"Testing Byonoy read on {plates[0].name}...")
+    await prepare_byonoy_read(lh, byonoy, plates[0])
+    od_values = await read_plate_with_byonoy()
+    print("Read OD values:", od_values)
+    await cleanup_byonoy_read(lh, byonoy, plates[0])
 
 if __name__ == "__main__":
-    #asyncio.run(turbidostat())
+    simulating = "--simulating" in sys.argv
     asyncio.run(test_dilute_plate())
