@@ -158,6 +158,7 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
         lh: The initialized LiquidHandler
         resources: A dictionary containing lists of plates, racks, washers, etc.
     """
+    #deck = Deck.load_from_json("festo_deck_configuration.json")
     lh = LiquidHandler(backend=FestoLiquidHandler(simulating=simulating), deck=FestoDeck())
     await lh.setup()
 
