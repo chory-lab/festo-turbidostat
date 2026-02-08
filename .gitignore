@@ -8,3 +8,4 @@ od_sim_plots
 venv
 venv/*
 .venv
+local/
