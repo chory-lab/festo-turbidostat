@@ -1,6 +1,6 @@
 # Turbidostat Protocol Testing
 
-Automated turbidostat protocols for the Festo liquid handler with Byonoy plate reader integration, developed for Chory Lab at Duke University.
+Automated turbidostat protocols for the open-source liquid handler with Byonoy plate reader integration, developed for Chory Lab at Duke University.
 
 ## Project Structure
 
@@ -8,7 +8,7 @@ Automated turbidostat protocols for the Festo liquid handler with Byonoy plate r
 .
 ├── turbidostat.py          # Main turbidostat protocol
 ├── byonoy.py               # Byonoy Absorbance 96 plate reader interface
-├── washer.py               # Festo washer pump interface
+├── washer.py               # Washer pump interface
 ├── simulation_model.py     # Plate growth simulation for testing
 ├── interactive_jog_demo.py # Manual robot jog control
 ├── local/                  # Runtime data (logs, databases, controller state)
@@ -60,7 +60,7 @@ await reader.stop()
 
 ### washer.py
 
-Interface for Festo washer pumps via serial/Modbus communication.
+Interface for washer pumps via serial/Modbus communication.
 
 **Usage:**
 ```python
@@ -166,7 +166,7 @@ Calibration parameters in `calibration.py`:
 
 ## Dependencies
 
-- PyLabRobot (Festo fork)
+- PyLabRobot fork
 - hidapi (for Byonoy communication)
 - pymodbus (for washer communication)
 - numpy
