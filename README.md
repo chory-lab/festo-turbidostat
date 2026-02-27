@@ -64,9 +64,9 @@ Interface for washer pumps via serial/Modbus communication.
 
 **Usage:**
 ```python
-from washer import FestoWasher
+from washer import Washer
 
-with FestoWasher(port='COM3', unit=2, simulating=False) as washer:
+with Washer(port='COM3', unit=2, simulating=False) as washer:
     washer.drain_waste_and_add_bleach()
 ```
 
