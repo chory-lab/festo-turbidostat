@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import numpy as np
+from threading import Thread
 from typing import List
 import json
 import datetime
@@ -92,7 +93,7 @@ async def prepare_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: 
     logger.info(f"Picking up {plate.name} to read...")
     await lh.pick_up_resource(plate, offset = Coordinate(0,0,-4))
     logger.info("Dropping plate to Byonoy reader...")
-    await lh.drop_resource(byonoy, offset=Coordinate(-4, 4.5, 28))
+    await lh.drop_resource(byonoy, offset=Coordinate(2, 4.5, 28))
     logger.info("Picking up Byonoy lid from park...")
     await lh.pick_up_resource(byonoy_lid, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
     logger.info("Dropping Byonoy lid to reader...")
@@ -115,7 +116,7 @@ async def cleanup_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: 
 
     print(f"\n Picking up {plate.name} from byonoy to return...")
     plate.unassign()
-    byonoy.assign_child_resource(plate, location=Coordinate(-4, 5, byonoy._size_z-6))
+    byonoy.assign_child_resource(plate, location=Coordinate(2, 5, byonoy._size_z-6))
     await lh.pick_up_resource(plate)
 
     print(f"\n Dropping {plate.name} back to holder...")
@@ -132,8 +133,11 @@ async def cleanup_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: 
 
 
 def absorbance_to_od(absorbance):
-    """Convert measured plate reader absorbance at 600nm to OD600."""
-    return (absorbance - 0.0925) / 0.1705
+    """Convert measured plate reader absorbance at 600nm to OD600.
+    Calibrated 2026-03-19 from standard curve (R²=0.987).
+    Previous: (absorbance - 0.0925) / 0.1705
+    """
+    return (absorbance - 0.0908) / 0.2041
 
 def absorbances_to_od(absorbance_values: List[float]) -> List[float]:
     return [absorbance_to_od(v) for v in absorbance_values]
@@ -183,6 +187,8 @@ class TurbController:
         with open(f"local/{self.id}.json", "w") as f:
             json.dump(self.history, f)
     
+    EMA_ALPHA = 0.15  # weight on instantaneous estimate; 1 - alpha on prior
+
     def infer_k(self, od: float, current_time: datetime.datetime) -> float:
         if len(self.history) < 2:
             return 0.8  # Default growth rate estimate
@@ -190,12 +196,15 @@ class TurbController:
         last_transfer_vol = self.history[-1]["transfer_vol"]
         last_time = datetime.datetime.fromisoformat(self.history[-1]["timestamp"])
         delta_time = (current_time - last_time).total_seconds()
-        if last_od <= 0:
-            return 0.8
+        if last_od <= 0 or od <= 0:
+            return self.history[-1]["k"]
         # Account for the dilution that occurred after the last OD reading
         post_dilution_od = last_od * self.WELL_VOLUME / (self.WELL_VOLUME + last_transfer_vol)
-        k_estimate = (math.log(od) - math.log(post_dilution_od)) / (delta_time / 3600)
-        return k_estimate
+        if post_dilution_od <= 0:
+            return self.history[-1]["k"]
+        k_instant = (math.log(od) - math.log(post_dilution_od)) / (delta_time / 3600)
+        prior_k = self.history[-1]["k"]
+        return (1 - self.EMA_ALPHA) * prior_k + self.EMA_ALPHA * k_instant
 
     WELL_VOLUME = 150.0
 
@@ -203,7 +212,7 @@ class TurbController:
         if current_time is None:
             current_time = datetime.datetime.now()
         k_estimate = self.infer_k(od, current_time)
-        next_delta_time = 50 * 60
+        next_delta_time = 25 * 60
         transfer_vol_frac = od*np.exp(next_delta_time/3600*k_estimate) / self.setpoint
         transfer_vol = min(max(0.0, (transfer_vol_frac - 1.0) * self.WELL_VOLUME), self.max_dilution)
 
@@ -301,8 +310,8 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
     await lh.setup()
 
     # 1. Instantiate Resources
-    plates = [Cor_96_wellplate_360ul_Fb(f"culture_plate_{i}", with_lid=False) for i in range(2)]
-    media_plates = [DeepWellPlate(f"media_plate_{i}", with_lid=False) for i in range(4)]
+    plates = [Cor_96_wellplate_360ul_Fb(f"culture_plate_{i}", with_lid=True) for i in range(2)]
+    media_plates = [DeepWellPlate(f"media_plate_{i}", with_lid=True) for i in range(4)]
     tip_racks = [Festo1000uLTipRack(f"tip_rack_{i}") for i in range(2)]
 
     
@@ -335,12 +344,12 @@ async def setup_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
         lh.deck.assign_child_resource(media_plate, location=media_plate_holders[i])
     
     # 5. Assign Washers (Custom Coordinates)
-    lh.deck.assign_child_resource(waste_washer, location=Coordinate(x=25, y=0, z=45))
+    lh.deck.assign_child_resource(waste_washer, location=Coordinate(x=22, y=0, z=45))
     lh.deck.assign_child_resource(bleach_washer, location=Coordinate(x=60, y=0, z=45))
     
     for i, water_washer in enumerate(water_washers):
         # Logic: Alternating X between 60 and 25, stepping Y every 2 washers
-        lh.deck.assign_child_resource(water_washer, location=Coordinate(x=60 - 35*(i%2), y=122 + (i//2)*123, z=45))
+        lh.deck.assign_child_resource(water_washer, location=Coordinate(x=60 - 38*(i%2), y=122 + (i//2)*123, z=45))
 
     # 6. Assign Reader
     lh.deck.assign_child_resource(byonoy, location=Coordinate(x=400, y=-47, z=8.5))
@@ -393,14 +402,12 @@ async def dilute_plate(lh: LiquidHandler, plates: List[Plate]|None, media_plates
         await lh.pick_up_tips(tips)
         print(f"Aspirating media from {media_plate.name}")
         await lh.aspirate(media_plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[1]*8)
-        await lh.aspirate(media_plate[column*8:(column+1)*8], vols=[20]*8, liquid_height=[35]*8) # Air aspirate
         print("\n")
-        
+
         # Dispense into target plate
         print(f"Dispensing media to {plate.name}")
 
-        total_dispense_vols = [column_volume + 20 for column_volume in column_volumes]
-        await lh.dispense(plate[column*8:(column+1)*8], vols=total_dispense_vols, liquid_height=[2]*8)
+        await lh.dispense(plate[column*8:(column+1)*8], vols=column_volumes, liquid_height=[2]*8)
         print("\n")
 
 
@@ -411,10 +418,12 @@ async def dilute_plate(lh: LiquidHandler, plates: List[Plate]|None, media_plates
         print("Dispensing waste")
         total_dispense_waste_vols = [column_volume + 100 for column_volume in column_volumes]
         await lh.dispense([lh.deck.get_resource("waste_washer")]*8, vols=total_dispense_waste_vols, spread = 'tight', liquid_height=[10.5]*8)
-        washer_pumps.drain_waste_and_add_bleach()
+        drain_thread = Thread(target=washer_pumps.drain_waste_and_add_bleach)
+        drain_thread.start()
         print("\n")
 
         await wash_tips(lh, bleach_washer, water_washers)
+        drain_thread.join()
         print("Dropping tips")
         await lh.drop_tips(tip_rack[column*8:(column+1)*8])
 
@@ -435,6 +444,8 @@ async def wash_tips(lh: LiquidHandler, bleach_washer, water_washers: List[Custom
     print("\n")
     for water_washer in water_washers:
         await lh.backend.mix([water_washer]*8, volume = 325, cycles=1, spread = 'tight', offset=Coordinate(0,31,0))
+    await lh.dispense([water_washers[-1]]*8, vols=[100]*8, spread='tight', liquid_height=[10.5]*8)
+    
 
 
 async def turbidostat(simulating=False, new=True, n_cycles=50, cycle_interval_hours=25/60):

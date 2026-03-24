@@ -1,19 +1,25 @@
 import math
+import random
+
 
 class CultureWellModel:
-    
-    def __init__(self, starting_od=0.01, well_volume=150, growth_rate=0.8):
+
+    def __init__(self, starting_od=0.01, well_volume=150, growth_rate=0.8,
+                 growth_rate_std=0.05, measurement_noise_std=0.01):
         self.od = starting_od
         self.well_volume = well_volume
-        self.growth_rate = growth_rate
+        # Each well gets its own growth rate drawn from a normal distribution
+        self.growth_rate = max(0.1, random.gauss(growth_rate, growth_rate_std))
+        self.measurement_noise_std = measurement_noise_std
 
     def measure_od(self, sim_time):
         """
         sim_time: time in hours
-        Updates and returns OD after exponential growth.
+        Updates OD via exponential growth, returns reading with additive Gaussian noise.
         """
         self.od *= math.exp(self.growth_rate * sim_time)
-        return self.od
+        noise = random.gauss(0, self.measurement_noise_std)
+        return max(0.0, self.od + noise)
 
     def dilute(self, volume):
         """

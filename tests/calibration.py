@@ -13,6 +13,9 @@ import sys
 from dataclasses import dataclass
 from typing import List, Tuple, Dict, Optional
 
+import sys
+sys.path.insert(0, '..')
+
 from pylabrobot.liquid_handling import LiquidHandler
 from pylabrobot.liquid_handling.backends.festo.festo_backend import FestoLiquidHandler
 from pylabrobot.resources import Cor_96_wellplate_360ul_Fb
@@ -20,6 +23,8 @@ from pylabrobot.resources import Brand_96_wellplate_2200ul_Vb as DeepWellPlate
 from pylabrobot.resources.coordinate import Coordinate
 from pylabrobot.resources.festo.festo_deck import FestoDeck
 from pylabrobot.resources.festo.festo_tips import Festo1000uLTipRack
+
+from turbidostat import setup_deck
 
 
 # ============================================================================
@@ -58,26 +63,16 @@ TARGET_LIQUID_HEIGHT = 2.0
 
 async def setup_calibration_deck(simulating: bool = True) -> Tuple[LiquidHandler, Dict]:
     """
-    Initialize deck with minimal resources for calibration:
-    - 1 tip rack
-    - 1 dye source plate (media_plate_0)
-    - 1 target plate (turbidostat_plate_0)
+    Initialize deck using the full turbidostat setup.
+    Dye source is media_plates[3] (same as test_serial_dilution).
+    Target plate is plates[0].
     """
-    lh = LiquidHandler(backend=FestoLiquidHandler(simulating=simulating), deck=FestoDeck())
-    await lh.setup()
-
-    tip_rack = Festo1000uLTipRack("tip_rack_0")
-    dye_source = DeepWellPlate("media_plate_0", with_lid=False)
-    target_plate = Cor_96_wellplate_360ul_Fb("turbidostat_plate_0", with_lid=False)
-
-    lh.deck.assign_child_resource(tip_rack, location=lh.deck.tip_holder_positions[0])
-    lh.deck.assign_child_resource(dye_source, location=lh.deck.plate_holder_positions[1])
-    lh.deck.assign_child_resource(target_plate, location=lh.deck.plate_holder_positions[0])
+    lh, res = await setup_deck(simulating=simulating)
 
     resources = {
-        "tip_rack": tip_rack,
-        "dye_source": dye_source,
-        "target_plate": target_plate,
+        "tip_rack": res["tip_racks"][0],
+        "dye_source": res["media_plates"][3],
+        "target_plate": res["plates"][0],
     }
 
     return lh, resources
@@ -146,23 +141,26 @@ async def run_aspirate_calibration(
     print(f"Channels: {use_channels}")
     print("=" * 60)
 
+    tips = tip_rack[0:num_channels]
+    source_wells = dye_source[source_column * 8 : source_column * 8 + num_channels]
+
+    await lh.pick_up_tips(tips)
+
     for trial_idx, opening_time in enumerate(opening_times):
-        tip_column = trial_idx % 12
         target_column = trial_idx % 12
+
+        # Skip first column (already done)
+        if trial_idx == 0:
+            print(f"\n--- Skipping trial 1 (already done) ---")
+            continue
 
         print(f"\n--- Trial {trial_idx + 1}/{len(opening_times)} ---")
         print(f"Aspirate opening time: {opening_time} ms")
-        print(f"Tip column: {tip_column}, Target column: {target_column}")
+        print(f"Target column: {target_column}")
 
-        tips = tip_rack[tip_column * 8 : tip_column * 8 + num_channels]
-        source_wells = dye_source[source_column * 8 : source_column * 8 + num_channels]
         target_wells = target_plate[target_column * 8 : target_column * 8 + num_channels]
 
-        # 1. Pick up tips
-        print(f"  Picking up tips from column {tip_column}...")
-        await lh.pick_up_tips(tips)
-
-        # 2. Aspirate with variable opening time
+        # 1. Aspirate with variable opening time
         print(f"  Aspirating at {aspirate_pressure} mbar for {opening_time} ms...")
         aspirate_ops = build_calibration_ops(source_wells, SOURCE_LIQUID_HEIGHT)
         await lh.backend.aspirate_calibration(
@@ -172,7 +170,7 @@ async def run_aspirate_calibration(
             opening_time=opening_time,
         )
 
-        # 3. Dispense with excess time (empties tips completely)
+        # 2. Dispense with excess time (empties tips completely)
         print(f"  Dispensing at {dispense_pressure} mbar for {excess_dispense_time} ms (excess)...")
         dispense_ops = build_calibration_ops(target_wells, TARGET_LIQUID_HEIGHT)
         await lh.backend.dispense_calibration(
@@ -182,11 +180,9 @@ async def run_aspirate_calibration(
             opening_time=excess_dispense_time,
         )
 
-        # 4. Drop tips
-        print(f"  Dropping tips to column {tip_column}...")
-        await lh.drop_tips(tips)
-
         print(f"  Trial {trial_idx + 1} complete.")
+
+    await lh.drop_tips(tips)
 
     print("\n" + "=" * 60)
     print("ASPIRATE CALIBRATION COMPLETE")
@@ -453,4 +449,4 @@ async def main_both(simulating: bool = True):
 
 if __name__ == "__main__":
     simulating = "--simulating" in sys.argv or "-s" in sys.argv
-    asyncio.run(main_repeatability(simulating=simulating))
+    asyncio.run(main_aspirate(simulating=simulating))
