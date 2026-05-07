@@ -3,8 +3,8 @@ from enum import Enum
 
 
 class Pump(Enum):
-    DRAIN_WASTE = 0
-    ADD_BLEACH = 1
+    DRAIN_WASTE = 1
+    ADD_BLEACH = 0
 
 
 class FestoWasher(AgrowModbusInterface):
@@ -28,8 +28,8 @@ class FestoWasher(AgrowModbusInterface):
         if self.simulating:
             return
         print(self.modbus_pump_map)
-        self.pump_by_number(0, 60, speed='high')
-        self.pump_by_number(1, 30, speed='high')
+        self.pump_by_number(1, 60, speed='high')  # drain waste
+        self.pump_by_number(0, 30, speed='high')  # add bleach
 
 if __name__=='__main__':
     with FestoWasher(port = 'COM3', unit=2) as washer:

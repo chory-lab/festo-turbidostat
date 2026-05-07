@@ -29,7 +29,7 @@ from typing import List, Tuple, Dict
 from pylabrobot.resources import Brand_96_wellplate_2200ul_Vb as DeepWellPlate
 
 from washer import FestoWasher
-from byonoy import ByonoyAbsorbance96
+from byonoy import ByonoyAbsorbance96, ByonoyInitRequiredError
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ async def prepare_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: 
     logger.info("Picking up Byonoy lid from park...")
     await lh.pick_up_resource(byonoy_lid, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
     logger.info("Dropping Byonoy lid to reader...")
-    await lh.drop_resource(byonoy, offset=Coordinate(0, 0, byonoy._size_z+byonoy_lid_pickup_height-5), speed=20)
+    await lh.drop_resource(byonoy, offset=Coordinate(0, 0, byonoy._size_z+byonoy_lid_pickup_height-3), speed=20)
 
 
 async def cleanup_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: Plate, plate_holder_idx:int):
@@ -125,11 +125,22 @@ async def cleanup_byonoy_read(lh: LiquidHandler, byonoy: ByonoyResource, plate: 
     print("\n Picking up Byonoy lid from park...")
     await lh.pick_up_resource(byonoy_lid, offset=Coordinate(0, 0, byonoy_lid_pickup_height))
     print("\n Dropping Byonoy lid to reader...")
-    await lh.drop_resource(byonoy, offset=Coordinate(0, 0, byonoy._size_z+byonoy_lid_pickup_height-5), speed=40)
+    await lh.drop_resource(byonoy, offset=Coordinate(0, 0, byonoy._size_z+byonoy_lid_pickup_height-3), speed=40)
     byonoy_lid.unassign()
     byonoy.assign_child_resource(byonoy_lid, location=Coordinate(0, 0, 33))
     byonoy_lid = byonoy.get_resource("byonoy_lid")
 
+
+
+async def reinitialize_byonoy(lh, byonoy, reader, plate, plate_holder_idx, plate_in_reader=True):
+    """Remove plate (if in reader), re-run reference init with empty reader, return plate."""
+    if plate_in_reader:
+        print("Byonoy needs re-initialization — removing plate from reader...")
+        await cleanup_byonoy_read(lh, byonoy, plate, plate_holder_idx)
+    print("Running Byonoy reference initialization (empty reader)...")
+    await reader.setup(verbose=False)
+    print("Re-initialization complete, returning plate to reader...")
+    await prepare_byonoy_read(lh, byonoy, plate)
 
 
 def absorbance_to_od(absorbance):
@@ -442,7 +453,7 @@ async def wash_tips(lh: LiquidHandler, bleach_washer, water_washers: List[Custom
     print("Washing tips...")
     await lh.backend.mix([bleach_washer]*8, volume = 275, cycles=1, spread = 'tight', offset=Coordinate(0,31,0))
     print("\n")
-    for water_washer in water_washers:
+    for water_washer in water_washers[:-2]:
         await lh.backend.mix([water_washer]*8, volume = 325, cycles=1, spread = 'tight', offset=Coordinate(0,31,0))
     await lh.dispense([water_washers[-1]]*8, vols=[100]*8, spread='tight', liquid_height=[10.5]*8)
     
@@ -511,17 +522,40 @@ async def turbidostat(simulating=False, new=True, n_cycles=50, cycle_interval_ho
                                                             water_washers,
                                                             ))
 
-                od_values = await read_plate_with_byonoy(
-                    reader=reader,
-                    simulating=simulating,
-                    plate_sim=plate_sims[(plate_idx+1)%2] if plate_sims else None,
-                    delta_hours=cycle_interval_hours,
-                )
+                plate_in_reader = True
+                for reinit_attempt in range(10):
+                    try:
+                        od_values = await read_plate_with_byonoy(
+                            reader=reader,
+                            simulating=simulating,
+                            plate_sim=plate_sims[(plate_idx+1)%2] if plate_sims else None,
+                            delta_hours=cycle_interval_hours,
+                        )
+                        break
+                    except ByonoyInitRequiredError:
+                        if reinit_attempt == 9:
+                            raise
+                        print(f"Byonoy init required (attempt {reinit_attempt+1}/10) — reinitializing...")
+                        plate_holder_idx = ((plate_idx+1)%2)*4
+                        try:
+                            await reinitialize_byonoy(lh, byonoy, reader, reader_plate, plate_holder_idx, plate_in_reader=plate_in_reader)
+                            plate_in_reader = True
+                        except ByonoyInitRequiredError:
+                            plate_in_reader = False
+                            print(f"Reinit attempt {reinit_attempt+1} failed, retrying...")
+                            continue
 
                 step_results = [controllers[i].step(od_values[i], sim_time) for i in range(96)]
                 dilution_volumes = [r["replacement_vol"] for r in step_results]
                 #dilution_volumes = [200]*96 # Comment out when finished with dry run tests
                 log_plate_cycle(db, (plate_idx+1)%2, step_results)
+
+                print(f"\n  {'Col':<4} {'ODs (A-H)':<72} {'Vols µL (A-H)'}")
+                print(f"  {'-'*120}")
+                for col in range(12):
+                    col_ods  = [round(od_values[col*8 + row], 3) for row in range(8)]
+                    col_vols = [round(dilution_volumes[col*8 + row], 1) for row in range(8)]
+                    print(f"  {col+1:<4} {str(col_ods):<72} {col_vols}")
 
                 await asyncio.gather(dilute_task)
                 plate_holder_idx = ((plate_idx+1)%2)*4
@@ -530,11 +564,11 @@ async def turbidostat(simulating=False, new=True, n_cycles=50, cycle_interval_ho
                 if plate_sims:
                     plate_sims[plate_idx].apply_dilutions(dilution_volumes)
 
-                #minimum_cycle_time = 10*60
-                #time_to_wait = start_time + minimum_cycle_time - time.time()
-
-                #if time_to_wait > 0:
-                #    time.sleep(time_to_wait)
+                minimum_cycle_time = 10*60
+                time_to_wait = start_time + minimum_cycle_time - time.time()
+                if time_to_wait > 0:
+                    print(f"Cycle complete. Waiting {time_to_wait:.0f}s to reach minimum cycle time...")
+                    await asyncio.sleep(time_to_wait)
 
                 cycle_idx += 1
 

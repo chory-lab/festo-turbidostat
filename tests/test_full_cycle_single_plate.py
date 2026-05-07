@@ -6,7 +6,6 @@ Useful for verifying the read/dilute interleaving before running the full loop.
 """
 
 import asyncio
-import datetime
 import sys
 sys.path.insert(0, '..')
 
@@ -14,10 +13,11 @@ from turbidostat import (
     setup_deck,
     prepare_byonoy_read,
     cleanup_byonoy_read,
+    reinitialize_byonoy,
     dilute_plate,
     read_plate_with_byonoy,
-    TurbController,
 )
+from byonoy import ByonoyInitRequiredError
 from washer import FestoWasher
 from byonoy import ByonoyAbsorbance96
 
@@ -33,10 +33,10 @@ async def test_full_cycle_single_plate(simulating=False):
     water_washers = res["water_washers"]
     plate_holders = res["plate_holders"]
 
-    plate_idx = 0
+    plate_idx = 0       # plate to dilute
+    reader_plate_idx = 1  # plate to read (must be different)
     cycle_idx = 0
 
-    controllers = [TurbController(id=f"test_{i}", reset=True) for i in range(96)]
 
     reader = None
     plate_sim = None
@@ -47,22 +47,35 @@ async def test_full_cycle_single_plate(simulating=False):
         from simulation_model import PlateSimulator
         plate_sim = PlateSimulator()
 
-    print(f"Preparing Byonoy read for {plates[plate_idx].name}...")
-    await prepare_byonoy_read(lh, byonoy, plates[plate_idx])
+    print(f"Preparing Byonoy read for {plates[reader_plate_idx].name}...")
+    await prepare_byonoy_read(lh, byonoy, plates[reader_plate_idx])
 
     print("Reading ODs...")
-    od_values = await read_plate_with_byonoy(
-        reader=reader,
-        simulating=simulating,
-        plate_sim=plate_sim,
-        delta_hours=25/60,
-    )
+    plate_in_reader = True
+    for reinit_attempt in range(10):
+        try:
+            od_values = await read_plate_with_byonoy(
+                reader=reader,
+                simulating=simulating,
+                plate_sim=plate_sim,
+                delta_hours=25/60,
+            )
+            break
+        except ByonoyInitRequiredError:
+            if reinit_attempt == 9:
+                raise
+            print(f"Byonoy init required (attempt {reinit_attempt+1}/10) — reinitializing...")
+            plate_holder_idx = plate_idx * 4
+            try:
+                await reinitialize_byonoy(lh, byonoy, reader, plates[plate_idx], plate_holder_idx, plate_in_reader=plate_in_reader)
+                plate_in_reader = True
+            except ByonoyInitRequiredError:
+                plate_in_reader = False
+                continue
     print(f"OD values (first 8): {[round(v, 3) for v in od_values[:8]]}")
 
-    sim_time = datetime.datetime.now()
-    step_results = [controllers[i].step(od_values[i], sim_time) for i in range(96)]
-    dilution_volumes = [r["replacement_vol"] for r in step_results]
-    print(f"Dilution volumes (first 8): {[round(v, 2) for v in dilution_volumes[:8]]}")
+    dilution_volumes = [200.0] * 96
+    print(f"Using fixed 200uL dilution volumes.")
 
     with FestoWasher(port='COM3', unit=2, simulating=simulating) as washer_pumps:
         print("Diluting plate...")
@@ -73,8 +86,8 @@ async def test_full_cycle_single_plate(simulating=False):
         )
 
     print("Cleaning up Byonoy read...")
-    plate_holder_idx = plate_idx * 4
-    await cleanup_byonoy_read(lh, byonoy, plates[plate_idx], plate_holder_idx)
+    plate_holder_idx = reader_plate_idx * 4
+    await cleanup_byonoy_read(lh, byonoy, plates[reader_plate_idx], plate_holder_idx)
 
     if reader is not None:
         await reader.stop()

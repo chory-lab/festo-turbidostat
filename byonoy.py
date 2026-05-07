@@ -7,11 +7,16 @@ import abc
 import asyncio
 import enum
 import struct
+import threading
 import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import hid
+
+
+class ByonoyInitRequiredError(Exception):
+    """Raised when the device needs a full reference re-initialization."""
 
 
 class ByonoyDeviceType(enum.Enum):
@@ -125,14 +130,46 @@ class ByonoyBase(metaclass=abc.ABCMeta):
     def __init__(self, pid: int, device_type: ByonoyDeviceType) -> None:
         self.io = HIDDevice(vid=0x16D0, pid=pid)
         self._device_type = device_type
+        self._heartbeat_thread: Optional[threading.Thread] = None
+        self._stop_heartbeat = threading.Event()
+        self._pause_heartbeat = threading.Event()  # set = paused
 
     async def setup(self) -> None:
         """Initialize connection to the plate reader."""
         await self.io.setup()
+        self._stop_heartbeat.clear()
+        self._heartbeat_thread = threading.Thread(target=self._heartbeat_worker, daemon=True)
+        self._heartbeat_thread.start()
 
     async def stop(self) -> None:
         """Close connection to the plate reader."""
+        self._stop_heartbeat.set()
+        if self._heartbeat_thread and self._heartbeat_thread.is_alive():
+            self._heartbeat_thread.join(timeout=2.0)
         await self.io.stop()
+
+    def _heartbeat_worker(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._heartbeat_loop())
+        finally:
+            loop.close()
+
+    async def _heartbeat_loop(self) -> None:
+        while not self._stop_heartbeat.is_set():
+            if not self._pause_heartbeat.is_set():
+                try:
+                    cmd = self._assemble_command(
+                        report_id=0x0040,
+                        payload_fmt="<B",
+                        payload=[1],
+                        routing_info=b"\x00\x00",
+                    )
+                    await self.io.write(cmd)
+                except Exception:
+                    pass
+            self._stop_heartbeat.wait(1.0)
 
     def _assemble_command(
         self, report_id: int, payload_fmt: str, payload: list, routing_info: bytes
@@ -203,10 +240,18 @@ class ByonoyAbsorbance96(ByonoyBase):
         Performs reference measurement and queries available wavelengths.
         """
         await super().setup()
-        
-        log("Running reference initialization...")
-        await self._run_abs_measurement(signal_wl=600, reference_wl=0, is_reference=True)
-        
+
+        for setup_attempt in range(5):
+            try:
+                log("Running reference initialization...")
+                await self._run_abs_measurement(signal_wl=600, reference_wl=0, is_reference=True)
+                break
+            except ByonoyInitRequiredError:
+                if setup_attempt == 4:
+                    raise
+                log(f"USB error during reference init (attempt {setup_attempt+1}/5), reconnecting...")
+                await self._reconnect()
+
         log("Getting available wavelengths...")
         self.available_wavelengths = await self._get_available_wavelengths()
 
@@ -274,34 +319,44 @@ class ByonoyAbsorbance96(ByonoyBase):
                 return await self._run_abs_measurement_once(signal_wl, reference_wl, is_reference)
             
             except OSError as e:
-                # USB connection lost
+                # USB connection lost — reconnect, then require reinit since device rebooted
+                log(f"USB error (attempt {attempt + 1}/{max_retries}): {e}")
                 if attempt < max_retries - 1:
-                    log(f"USB error (attempt {attempt + 1}/{max_retries}): {e}")
                     await self._reconnect()
-                    continue
+                    raise ByonoyInitRequiredError(f"Device rebooted after USB error — re-initialization required")
                 raise RuntimeError(f"USB connection failed after {max_retries} attempts: {e}")
             
             except RuntimeError as e:
                 err = str(e).lower()
-                if "head removed" in err or "no measurement head" in err or "timeout" in err:
+                needs_init = "head removed" in err or "no measurement head" in err
+                if needs_init or "timeout" in err:
+                    log(f"Measurement failed (attempt {attempt + 1}/{max_retries}): {e}")
                     if attempt < max_retries - 1:
-                        log(f"Measurement failed (attempt {attempt + 1}/{max_retries}): {e}")
                         log("Retrying in 2s...")
                         await asyncio.sleep(2)
                         try:
                             await self._drain_pending_messages()
                         except OSError:
-                            # If drain fails, try reconnect
                             await self._reconnect()
                         continue
+                    raise ByonoyInitRequiredError(f"Device needs re-initialization after {max_retries} failed attempts: {e}")
                 raise
-        
-        raise RuntimeError(f"Measurement failed after {max_retries} attempts")
+
+        raise ByonoyInitRequiredError(f"Device needs re-initialization after {max_retries} failed attempts")
 
     async def _run_abs_measurement_once(
         self, signal_wl: int, reference_wl: int, is_reference: bool
     ) -> List[float]:
         """Execute a single absorbance measurement attempt."""
+        self._pause_heartbeat.set()
+        try:
+            return await self._run_abs_measurement_once_inner(signal_wl, reference_wl, is_reference)
+        finally:
+            self._pause_heartbeat.clear()
+
+    async def _run_abs_measurement_once_inner(
+        self, signal_wl: int, reference_wl: int, is_reference: bool
+    ) -> List[float]:
         # Clear any stale messages first
         await self._drain_pending_messages()
         
@@ -357,9 +412,9 @@ class ByonoyAbsorbance96(ByonoyBase):
                 status = decode_status_message(chunk)
                 log(f"Device status: '{status}'")
                 if "head removed" in status.lower():
-                    raise RuntimeError("Measurement head removed during measurement!")
+                    raise RuntimeError("head removed")
                 if "no measurement head" in status.lower():
-                    raise RuntimeError("No measurement head present!")
+                    raise RuntimeError("no measurement head")
 
         return rows
 
